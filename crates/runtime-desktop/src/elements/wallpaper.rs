@@ -54,7 +54,7 @@ const PROBE_PAINT_H: f32 = 7.3333335;
 struct State {
    generation: u64,
    bytes: Option<Arc<[u8]>>,
-   path: Option<&'static str>,
+   path: Option<String>,
    width: f32,
    height: f32,
 }
@@ -120,14 +120,13 @@ pub fn publish(sources: &[String]) {
       return;
    }
    state.generation = state.generation.saturating_add(1);
-   let path: &'static str = Box::leak(
-      format!("{PREFIX}{}.jpg", state.generation).into_boxed_str(),
-   );
+   let path = format!("{PREFIX}{}.jpg", state.generation);
    state.bytes = Some(bytes.into());
    state.path = Some(path);
    state.width = width;
    state.height = height;
    ACTIVE.store(state.generation, Ordering::Release);
+   drop_captured();
 }
 
 fn clear() {
@@ -138,13 +137,14 @@ fn clear() {
       state.height = 0.0;
       state.generation = state.generation.saturating_add(1);
       ACTIVE.store(0, Ordering::Release);
+      drop_captured();
    }
 }
 
 /// Bytes for an asset path, when it names the active theme's image.
 pub fn asset(path: &str) -> Option<Arc<[u8]>> {
    let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-   if state.path == Some(path) {
+   if state.path.as_deref() == Some(path) {
       state.bytes.clone()
    } else {
       None
@@ -161,8 +161,9 @@ pub fn probe() -> Option<RawAnyElement> {
    let path = STATE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .path?;
-   let mut image = crate::gpui::image_any(path, PROBE_W, PROBE_H, 0.0)?;
+      .path
+      .clone()?;
+   let mut image = crate::gpui::image_any(&path, PROBE_W, PROBE_H, 0.0)?;
    let mut host = crate::gpui::raw_div()?;
    crate::gpui::style_div(&mut host, |s| {
       s.set(s.at.position, crate::gpui::POSITION_ABSOLUTE);
@@ -253,13 +254,42 @@ pub(super) unsafe fn observe(call: &Call) {
       std::sync::atomic::AtomicUsize::from_ptr(arc as *mut usize)
          .fetch_add(1, Ordering::Relaxed);
    }
-   CAPTURED.with(|captured| {
-      *captured.borrow_mut() = Some(Captured {
+   let previous = CAPTURED.with(|captured| {
+      captured.borrow_mut().replace(Captured {
          generation,
          call: *call,
-      });
+      })
    });
+   if let Some(previous) = previous {
+      release(&previous);
+   }
    crate::modal::force_redraw();
+}
+
+/// Gives back the captured picture's strong count and forgets the capture.
+fn drop_captured() {
+   let captured = CAPTURED.with(|captured| captured.borrow_mut().take());
+   if let Some(captured) = captured {
+      release(&captured);
+   }
+}
+
+/// Gives back the strong count `observe` took of the captured picture.
+fn release(captured: &Captured) {
+   let Some(picture) = PICTURE.get() else {
+      return;
+   };
+   let Some(&arc) = captured.call.x.get(picture.image) else {
+      return;
+   };
+   if arc == 0 {
+      return;
+   }
+   // SAFETY: the picture's live `Arc`, of which the capture took one count.
+   unsafe {
+      std::sync::atomic::AtomicUsize::from_ptr(arc as *mut usize)
+         .fetch_sub(1, Ordering::Relaxed);
+   }
 }
 
 /// Paints the captured theme image across the window, before the current
