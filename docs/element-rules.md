@@ -57,6 +57,7 @@ The debug shell records the IDs of the containers Discord lays out, and DevTools
 |---|---|---|
 | `background: #16181d`, `background: rgb(22 24 29 / 50%)` | yes | any color the token reader reads |
 | `background-tint: #ffffff20` | yes | the color of a solid background Discord set itself, its alpha times the tint's, whatever rules set before: the hover and selection fills Discord's components draw keep their states and fades. On a container or `::box` |
+| `backdrop-filter: blur(20px)` | yes | on a container whose selector is by names alone: blurs what is behind its own background box, clipped to its `border-radius`; a transparent background is painted at 1/255 alpha so GPUI paints the box; `none` turns it off; only `blur(<length>)` |
 | `color: #fff` | yes | on a container, also the text painted inside it, unless its `:hover` sets a color; on `svg`, the icon |
 | `border: 2px solid #333`, `border: 1px solid rgb(83, 96, 121)` | yes | solid only |
 | `border-color: #333`, `border-top-width: 0`, `border-width: 1px 0` | yes | |
@@ -89,6 +90,8 @@ The debug shell records the IDs of the containers Discord lays out, and DevTools
 
 Lengths are pixels at 100% zoom: `px` are written as rems, a 16th of one, which Discord's zoom scales as it scales its own sizes; `dpx` are not.
 
+`backdrop-filter` runs while painting, where only IDs are on the stack. Its selector must be by names alone: no `div`, `[id]`, position or `:hover`. A `backdrop-filter` on any other selector is refused with a problem and left out.
+
 ## At-rules
 
 | CSS | Read | |
@@ -106,7 +109,7 @@ Lengths are pixels at 100% zoom: `px` are written as rems, a 16th of one, which 
 
 | Rule ends in | Applied | Hook |
 |---|---|---|
-| a container (`#id`, `div`) | as the container is laid out, into its style or its hover style; `background-tint` only where Discord set a solid background | `Div`'s layout |
+| a container (`#id`, `div`) | as the container is laid out, into its style or its hover style; `background-tint` only where Discord set a solid background; `backdrop-filter` when its own background quad is painted, matched by names alone | `Div`'s layout, `Window::paint_quad` |
 | `svg` | as an `Svg` is laid out, into its style; with no position in the selector, also its color as any icon is painted | `Svg`'s layout |
 | `node` | into the style the box hands the layout engine | the layout request, which also reads the rem size painted `px` lengths follow |
 | `::text`, `::icon`, `::image`, `::box` | as GPUI paints it, on a copy of the color, corners or quad; so `::text` takes a color, not a font | `Window::paint_glyph`, `paint_svg`, `paint_image`, `paint_quad` |

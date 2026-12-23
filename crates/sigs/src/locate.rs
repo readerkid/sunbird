@@ -50,6 +50,7 @@ pub mod elements;
 #[cfg(desktop_locators)]
 pub mod mouse_input;
 #[cfg(desktop_locators)]
+pub mod effects;
 pub mod paint;
 #[cfg(desktop_locators)]
 pub mod folder_toggle;
@@ -1836,13 +1837,33 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          on_elements_target(ix, || {
             let found = paint::paints(ix)?;
+            let scale = found
+               .scale
+               .map_or_else(|| "off".to_owned(), |at| format!("+{at:#x}"));
             Ok(format!(
-               "glyph {}, image {}, svg {}, quad {}, {:x?}",
+               "glyph {}, image {}, svg {}, quad {}, scale {scale}, {:x?}",
                hookable(ix, found.glyph)?,
                hookable(ix, found.image)?,
                hookable(ix, found.svg)?,
                hookable(ix, found.quad)?,
                (found.subject, found.shape, found.clips)
+            ))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "effect layers",
+      families: DESKTOP,
+      run:      |ix| {
+         on_elements_target(ix, || {
+            let paints = paint::paints(ix)?;
+            let found = effects::effects(ix, &paints)?;
+            Ok(format!(
+               "push {}, pop {}, scene +{:#x}",
+               hookable(ix, found.push)?,
+               hookable(ix, found.pop)?,
+               found.scene
             ))
          })
       },

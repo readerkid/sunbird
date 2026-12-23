@@ -363,6 +363,21 @@ impl Reader<'_> {
             Err(why) => self.problem(at, why),
          }
       }
+      let unsupported = written.iter().find(|(_, _, selector)| !selector.by_names());
+      for (at, (_, said)) in &mut read {
+         if said.iter().any(|prop| matches!(prop, Prop::BackdropFilter(_)))
+            && let Some((text, _, _)) = unsupported
+         {
+            self.problem(
+               *at,
+               format!(
+                  "{text}: backdrop-filter needs a selector by names alone, without `div`, \
+                   `[id]`, positions or `:hover`"
+               ),
+            );
+            said.retain(|prop| !matches!(prop, Prop::BackdropFilter(_)));
+         }
+      }
       let mut kinds = Vec::new();
       for (text, block, selector) in &written {
          let kind = (selector.target(), *block);
@@ -490,6 +505,33 @@ mod tests {
       let scoped = read("* { gap: 1px; }\nbody { --x: 1px; #a { gap: 1px; } }");
       assert_eq!(scoped.problems.len(), 1, "{:?}", scoped.problems);
       ends(&scoped.dark, &["#a"]);
+   }
+
+   #[test]
+   fn backdrop_filter_needs_a_selector_by_names_alone_and_no_hover() {
+      let found = read(
+         "#a { backdrop-filter: blur(4px); }\ndiv #a { backdrop-filter: blur(4px); }\n#a:hover \
+          { backdrop-filter: blur(4px); }\n#b, div #b { backdrop-filter: blur(4px); gap: 1px; }",
+      );
+      let why = found.problems.iter().map(|problem| (problem.line, problem.why.as_str())).collect::<Vec<_>>();
+      assert_eq!(why, [
+         (
+            3,
+            "div #a: backdrop-filter needs a selector by names alone, without `div`, `[id]`, \
+             positions or `:hover`"
+         ),
+         (4, "#a:hover: backdrop-filter does nothing on div:hover"),
+         (
+            5,
+            "div #b: backdrop-filter needs a selector by names alone, without `div`, `[id]`, \
+             positions or `:hover`"
+         ),
+      ]);
+      assert_eq!(*found.dark.rules[0].props, [Prop::BackdropFilter(Len::Px(4.0))]);
+      assert_eq!(found.dark.rules[1].props.len(), 0);
+      assert_eq!(found.dark.rules[2].props.len(), 0);
+      assert_eq!(*found.dark.rules[3].props, [Prop::Gap(Len::Px(1.0))]);
+      assert_eq!(*found.dark.rules[4].props, [Prop::Gap(Len::Px(1.0))]);
    }
 
    #[test]

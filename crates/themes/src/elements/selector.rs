@@ -336,6 +336,12 @@ impl Selector {
       &self.parts[self.parts.len() - 1]
    }
 
+   /// Whether every part is a plain name, but the last, which may name
+   /// nothing.
+   pub(crate) fn by_names(&self) -> bool {
+      by_names(&self.parts)
+   }
+
    /// Whether it matches the element `path` ends at.
    #[must_use]
    pub fn matches(&self, path: &[Level<'_>]) -> bool {

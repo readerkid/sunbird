@@ -20,6 +20,9 @@ pub enum Prop {
    /// The color of a solid background Discord set itself, its alpha times
    /// the tint's.
    BackgroundTint(Color),
+   /// What behind the element's box is blurred by, in `blur(<length>)`.
+   /// `none` is a radius of zero.
+   BackdropFilter(Len),
    TextColor(Color),
    BorderColor(Color),
    /// A length on one side or corner, numbered from 0: top, right, bottom,
@@ -215,6 +218,7 @@ pub(crate) fn declaration(name: &str, text: &str) -> Result<Vec<Prop>, String> {
    let prop = match name {
       "background" | "background-color" => Prop::Background(color(one()?)?),
       "background-tint" => Prop::BackgroundTint(color(one()?)?),
+      "backdrop-filter" => backdrop_filter(one()?)?,
       "color" => Prop::TextColor(color(one()?)?),
       "border-color" => Prop::BorderColor(color(one()?)?),
       "border" => {
@@ -272,6 +276,22 @@ pub(crate) fn declaration(name: &str, text: &str) -> Result<Vec<Prop>, String> {
       _ => return Err(format!("unknown property {name:?}")),
    };
    Ok(vec![prop])
+}
+
+/// `backdrop-filter`: `none`, or `blur(<length>)` without a negative length.
+fn backdrop_filter(value: &str) -> Result<Prop, String> {
+   if value == "none" {
+      return Ok(Prop::BackdropFilter(Len::Px(0.0)));
+   }
+   let inside = value
+      .strip_prefix("blur(")
+      .and_then(|rest| rest.strip_suffix(')'))
+      .ok_or("backdrop-filter is blur(<length>) or none")?;
+   let length = plain(Len::parse(inside.trim())?, "backdrop-filter")?;
+   if matches!(length, Len::Px(px) | Len::Dpx(px) if px < 0.0) {
+      return Err("backdrop-filter is not negative".to_owned());
+   }
+   Ok(Prop::BackdropFilter(length))
 }
 
 /// `gap` and `overflow` given an axis each, and their one-axis forms: `gap`'s
@@ -406,6 +426,7 @@ impl Edges {
 pub(crate) const fn accepts(target: Target, block: Block, prop: &Prop) -> bool {
    use Prop::{
       AxisGap,
+      BackdropFilter,
       Background,
       BackgroundTint,
       BorderColor,
@@ -427,7 +448,10 @@ pub(crate) const fn accepts(target: Target, block: Block, prop: &Prop) -> bool {
    );
    let font = matches!(prop, FontFamily(_) | FontSize(_) | FontWeight(_) | LineHeight(_));
    match (target, block) {
-      (Target::Div, _) => !font && !matches!(prop, Content(_)),
+      (Target::Div, Block::Set) => !font && !matches!(prop, Content(_)),
+      (Target::Div, Block::Hover) => {
+         !font && !matches!(prop, Content(_) | BackdropFilter(_))
+      },
       (Target::Svg, Block::Set) => {
          matches!(prop, TextColor(_) | Size(Sizes::Size, ..) | Prop::Opacity(_) | Hidden)
       },
@@ -535,6 +559,9 @@ mod tests {
          ("background", "rgb(1, 2)", "not a color"),
          ("inset-top", "0", "unknown property"),
          ("padding-inline", "1px 2px 3px", "one or two for two"),
+         ("backdrop-filter", "blur(-1px)", "not negative"),
+         ("backdrop-filter", "blur(20%)", "length in px"),
+         ("backdrop-filter", "drop-shadow(1px 2px)", "blur(<length>) or none"),
       ] {
          let err = declaration(name, text).expect_err(name);
          assert!(err.contains(why), "{name}: {text}: {err}");
@@ -547,6 +574,7 @@ mod tests {
       let said = [
          ('b', "background", "#000"),
          ('T', "background-tint", "#fff"),
+         ('u', "backdrop-filter", "blur(20px)"),
          ('c', "color", "#fff"),
          ('k', "border-color", "#fff"),
          ('w', "border-width", "1px"),
@@ -570,7 +598,7 @@ mod tests {
          ('X', "overflow-x", "hidden"),
       ];
       for (target, set, hover) in [
-         (Target::Div, "bTckwrpmigsnoaxvdGWRX", "bTckwrpmigsnoaxvdGWRX"),
+         (Target::Div, "bTuckwrpmigsnoaxvdGWRX", "bTckwrpmigsnoaxvdGWRX"),
          (Target::Svg, "csod", ""),
          (Target::Node, "pmigsnadR", ""),
          (Target::Text, "c", ""),

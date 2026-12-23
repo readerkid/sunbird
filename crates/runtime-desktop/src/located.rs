@@ -367,6 +367,11 @@ pub static ELEMENT_SVG: Locator<locate::svg::SvgLayout> = Locator::new("svg::svg
 });
 pub static ELEMENT_PAINTS: Locator<locate::paint::Paints> =
    Locator::new("paint::paints", |ix| locate::paint::paints(ix));
+pub static EFFECT_LAYERS: Locator<locate::effects::Effects> =
+   Locator::new("effects::effects", |ix| {
+      let paints = ELEMENT_PAINTS.get(ix)?;
+      locate::effects::effects(ix, &paints)
+   });
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub static PICTURE: Locator<locate::paint::Picture> = Locator::new("paint::picture", |ix| {
    locate::paint::picture(ix, ELEMENT_PAINTS.get(ix)?.image)
@@ -641,6 +646,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &DELETE_COMMAND,
       &PANE_COMMANDS,
       &SCENE_DRAW,
+      &EFFECT_LAYERS,
       #[cfg(all(windows, x86_desktop))]
       &PICTURE_DRAW,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]

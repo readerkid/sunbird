@@ -157,7 +157,15 @@ unsafe fn paint_with<const KIND: usize>(
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
    });
+   if KIND == QUAD {
+      // SAFETY: `paint_quad`'s own arguments, and the quad is about to be painted.
+      unsafe { super::blur::open(&call.x) };
+   }
    let out = pass(&call);
+   if KIND == QUAD {
+      // SAFETY: right after the same `paint_quad` call `open` saw.
+      unsafe { super::blur::close() };
+   }
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
       // drops.
@@ -355,7 +363,7 @@ unsafe fn tell_header_icons(x: &[usize; 8]) {
 
 /// A copy of a `PaintQuad`, its parts where `shape` has them.
 #[derive(Clone, Copy)]
-struct Quad {
+pub(super) struct Quad {
    bytes: [u8; layout::PAINT_QUAD_CAP],
    shape: &'static QuadShape,
 }
@@ -370,7 +378,7 @@ impl Quad {
 
    /// # Safety
    /// `at` points to a `PaintQuad` of `shape`.
-   const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
+   pub(super) const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
       let mut quad = Self::empty(shape);
       // SAFETY: the caller's quad, `shape.bytes` long, which the locator
       // checked fits the copy.
@@ -378,7 +386,7 @@ impl Quad {
       quad
    }
 
-   fn get(&self, at: usize) -> Floats {
+   pub(super) fn get(&self, at: usize) -> Floats {
       std::array::from_fn(|index| {
          let word = self.bytes[at + index * 4..at + index * 4 + 4].try_into().unwrap_or_default();
          f32::from_ne_bytes(word)
@@ -391,7 +399,7 @@ impl Quad {
       }
    }
 
-   fn filled(&self) -> bool {
+   pub(super) fn filled(&self) -> bool {
       let background = self.shape.background;
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
    }

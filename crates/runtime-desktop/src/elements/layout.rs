@@ -567,7 +567,14 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
    // SAFETY: the `Div`'s base style, as `interactivity` has it.
    let base = LazyCell::new(|| unsafe { Boxed::open(base, found) });
    let mut hover = None;
+   let mut blurs = false;
    let styled = container(stack, depth, has_id, |rule| {
+      blurs |= rule.props.iter().any(|prop| {
+         matches!(
+            prop,
+            Prop::BackdropFilter(Len::Px(px) | Len::Dpx(px)) if *px > 0.0
+         )
+      });
       let boxed = match rule.block {
          Block::Set => base.as_ref(),
          Block::Hover if has_id => {
@@ -586,6 +593,9 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
    let Some((sheet, since)) = styled else {
       return;
    };
+   if blurs && let Some(base) = base.as_ref() {
+      backdrop_background(&base.style);
+   }
    let [before, after] =
       [Target::Before, Target::After].map(|ending| added(&sheet, stack, since, ending));
    let added = [before.is_some(), after.is_some()];
@@ -871,6 +881,23 @@ fn write_box(
       _ => return false,
    }
    true
+}
+
+/// Alpha that makes GPUI paint a background box that is otherwise fully
+/// transparent, so the backdrop blur layer can see it.
+pub(super) const BACKDROP_ALPHA: f32 = 1.0 / 255.0;
+
+/// Gives a box whose final background is missing or fully transparent a
+/// tiny alpha when a positive `backdrop-filter` matched its style.
+fn backdrop_background(style: &Style) {
+   match style.solid() {
+      Some(mut hsla) if hsla[3] <= 0.0 => {
+         hsla[3] = BACKDROP_ALPHA;
+         style.solid_background(hsla);
+      },
+      None => style.solid_background([0.0, 0.0, 0.0, BACKDROP_ALPHA]),
+      Some(_) => {},
+   }
 }
 
 /// Writes `props` into a `StyleRefinement`, a tint over `under`.
@@ -1238,6 +1265,28 @@ mod tests {
       assert_eq!(bytes[0x78], 4);
    }
 
+   /// A transparent backdrop background gets a tiny alpha after all rules
+   /// land, so GPUI paints the box and the effect layer sees it.
+   #[test]
+   fn a_transparent_backdrop_background_still_paints() {
+      let at = offsets();
+      let mut bytes = [0_u8; 0x100];
+      bytes[4] = 2;
+      // SAFETY: a buffer of `at.bytes` bytes.
+      let style = unsafe { Style::at(bytes.as_mut_ptr(), at) };
+      let transparent = Prop::Background(Color::rgba(0, 0, 0, 0));
+      let boxed = Boxed::new(style);
+      write(&boxed.style, boxed.under, [&transparent]);
+      backdrop_background(&boxed.style);
+      let [_, _, _, alpha] = boxed.style.solid().expect("a painted background");
+      assert_eq!(alpha, BACKDROP_ALPHA);
+      let opaque = Prop::Background(Color::rgba(255, 0, 0, 255));
+      write(&boxed.style, boxed.under, [&opaque]);
+      backdrop_background(&boxed.style);
+      let [_, _, _, alpha] = boxed.style.solid().expect("a painted background");
+      assert_eq!(alpha, 1.0);
+   }
+
    /// With nothing in effect, a hook calls its original once with every
    /// register the caller filled, answers what it answered, and keeps no
    /// frame, even inside one.
@@ -1283,6 +1332,7 @@ mod tests {
          elements,
          mode: ThemeMode::Dark,
          generation: 1,
+         blur: false,
       })));
       let bytes = stack(&[Some("list")]);
       let stack = Stack::new(&bytes);
