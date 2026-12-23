@@ -5,7 +5,7 @@
 //! through Discord's asset loader (the path is served by [`super::super::icons`])
 //! once a tiny probe image asks for it. The probe's rendered `RenderImage` is
 //! then kept, and `paint_image` is called with it at full window bounds before
-//! the first primitive of every frame.
+//! the first primitive of every scene.
 
 use std::{
    cell::{
@@ -87,7 +87,10 @@ struct Captured {
 thread_local! {
    /// The probe's own paint call, with one strong count of its image.
    static CAPTURED: RefCell<Option<Captured>> = const { RefCell::new(None) };
-   /// Whether the wallpaper was put at the bottom of this frame already.
+   /// Whether the wallpaper was put at the bottom of this frame already, when
+   /// the scene's picture list is not located. This fallback keeps the original
+   /// per-present reset, so it does not separate two scenes built before one
+   /// present.
    static INJECTED: Cell<bool> = const { Cell::new(false) };
    /// Guards against painting the wallpaper from inside its own paint call.
    static INJECTING: Cell<bool> = const { Cell::new(false) };
@@ -227,7 +230,8 @@ pub(super) unsafe fn note_quad(call: &Call) {
    }
 }
 
-/// Forgets that this frame's wallpaper was painted, once the frame presented.
+/// Forgets the frame's wallpaper once it presented, for scenes whose picture
+/// list is not located.
 pub fn next_frame() {
    INJECTED.with(|injected| injected.set(false));
 }
@@ -307,19 +311,38 @@ fn release(captured: &Captured) {
    }
 }
 
+/// Whether this scene already holds the wallpaper picture put at its bottom,
+/// or `None` when its picture list is not located and the per-frame flag is
+/// used instead. Every paint hook injects before its original paints, so the
+/// first picture in a scene is the wallpaper.
+fn already_injected(window: usize) -> Option<bool> {
+   let effects = FOUND.get()?.effects?;
+   let scene = window.checked_add(effects.scene)?;
+   // SAFETY: `window` is the live window being painted, and `scene` is its
+   // live scene.
+   let pictures = unsafe { crate::gpui_theme::scene_pictures_len(scene) }?;
+   Some(pictures > 0)
+}
+
 /// Paints the captured theme image across the window, before the current
-/// primitive, once per frame.
+/// primitive, once per scene.
 ///
 /// # Safety
 /// `window` is the live window being painted.
 pub(super) unsafe fn before_paint(window: usize) {
-   if INJECTED.replace(true) || !wanted() || window == 0 {
+   if !wanted() || window == 0 {
       return;
    }
    if INJECTING.replace(true) {
       return;
    }
-   paint_bottom(window);
+   let injected = match already_injected(window) {
+      Some(injected) => injected,
+      None => INJECTED.replace(true),
+   };
+   if !injected {
+      paint_bottom(window);
+   }
    INJECTING.set(false);
 }
 

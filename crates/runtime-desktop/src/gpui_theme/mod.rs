@@ -29,6 +29,16 @@ pub fn is_supported() -> bool {
    crate::mana_theme::is_supported()
 }
 
+/// The number of pictures in `scene`'s picture list, when it is located
+/// and its header is valid.
+///
+/// # Safety
+/// `scene` is a live `&gpui::Scene` pointer on the thread painting it.
+pub(crate) unsafe fn scene_pictures_len(scene: usize) -> Option<usize> {
+   // SAFETY: forwarded from the caller.
+   unsafe { radius::scene_pictures_len(scene) }
+}
+
 /// Applies `.theme.css` text live. Returns whether it themes anything.
 pub fn set_css(css: &str) -> bool {
    crate::mana_theme::set_css(css)

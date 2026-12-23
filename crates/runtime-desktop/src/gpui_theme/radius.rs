@@ -207,6 +207,20 @@ unsafe fn scale_once(scene: usize) -> Option<GeometryGuard> {
    unsafe { scale_scene_radii(scene) }
 }
 
+/// The number of pictures in `scene`'s picture list, when the renderer
+/// locator found that list in `gpui::Scene` and its header is valid.
+///
+/// # Safety
+/// `scene` is a live `&gpui::Scene` pointer on the thread painting it.
+pub(crate) unsafe fn scene_pictures_len(scene: usize) -> Option<usize> {
+   let offset = SCENE.get()?.pictures?;
+   let field = isize::try_from(offset.checked_add(size_of::<usize>())?).ok()?;
+   // SAFETY: forwarded from the caller, and `pictures` is the list's Vec
+   // offset in the scene.
+   let (_, len) = unsafe { crate::folder_column::vec_of(scene as *const u8, field) }?;
+   Some(len)
+}
+
 /// Linux `WgpuRenderer::draw` takes six integer registers (`rdi..r9` or
 /// `x0..x5`) and returns a 16-byte `Result` in `(rax, rdx)` or `(x0, x1)`.
 #[cfg(all(any(x86_desktop, arm64_desktop), target_os = "linux"))]
