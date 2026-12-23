@@ -35,6 +35,12 @@ use crate::elements::{
 /// Size of Discord's `EffectLayer`.
 const LAYER: usize = 0xb8;
 
+/// Number of back-to-back layers pushed around one blurred background quad.
+/// GPUI's composite keeps the backdrop's alpha, and a translucent window has
+/// little alpha in its scene, so one pass leaves the sharp scene showing
+/// through. A second pass composites the blur over the first and covers it.
+const PASSES: usize = 2;
+
 /// `EffectLayer` fields, in bytes from its start.
 const TAG: usize = 0x00;
 const RADIUS: usize = 0x04;
@@ -49,10 +55,18 @@ const BRIGHTNESS: usize = 0xac;
 const SUPPORT: usize = 0xb0;
 const PADDING: usize = 0xb4;
 
+struct Open {
+   scene:  usize,
+   push:   usize,
+   pop:    usize,
+   radius: f32,
+   left:   usize,
+   layer:  [u8; LAYER],
+}
+
 thread_local! {
-   /// The scene of the layer opened around the current quad, and its pop, if
-   /// any.
-   static OPEN: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+   /// The layer prepared for the quad being painted, while its passes run.
+   static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
    /// Whether the first backdrop blur has been logged.
    static REPORTED: Cell<bool> = const { Cell::new(false) };
    /// The last blur matched for a sheet generation and stack.
@@ -89,48 +103,49 @@ pub fn wanted(sheet: &Sheet) -> bool {
    })
 }
 
-/// Pushes an effect layer around the background quad about to be painted,
+/// Prepares the effect layers for the background quad about to be painted,
 /// when a container rule matching the current names blurs its backdrop.
+/// Returns the number of passes to paint around it: zero for none.
 ///
 /// # Safety
 /// `x` are the arguments of `Window::paint_quad`: a live window and its
 /// `&PaintQuad`.
-pub unsafe fn open(x: &[usize; 8]) {
-   OPEN.set(None);
+pub unsafe fn open(x: &[usize; 8]) -> usize {
+   OPEN.with(|open| *open.borrow_mut() = None);
    let window = x[0];
    if window == 0 || x[1] == 0 {
-      return;
+      return 0;
    }
    let Some(sheet) = super::in_effect().filter(|sheet| sheet.blur) else {
-      return;
+      return 0;
    };
    let Some(found) = FOUND.get() else {
-      return;
+      return 0;
    };
    let Some(effects) = found.effects else {
-      return;
+      return 0;
    };
    let Some(scale_at) = found.paints.scale else {
-      return;
+      return 0;
    };
    let Some(quad_at) = x.get(found.paints.subject[super::paint::QUAD]).copied() else {
-      return;
+      return 0;
    };
    // SAFETY: the window being painted.
    let Some(stack) = (unsafe { found.stack(window) }) else {
-      return;
+      return 0;
    };
    // SAFETY: the `&PaintQuad` this call is painting, of the shape `paints` read.
    let quad = unsafe { Quad::read(quad_at as *const u8, &found.paints.shape) };
    if !quad.filled() {
-      return;
+      return 0;
    }
    let Some(radius) = blur(&sheet, sheet.generation, stack) else {
-      return;
+      return 0;
    };
    let [x, y, width, height] = quad.get(found.paints.shape.bounds);
    if width <= 0.0 || height <= 0.0 {
-      return;
+      return 0;
    }
    // SAFETY: `scale` is a window field holding its scale factor, and the
    // window is live.
@@ -141,7 +156,7 @@ pub unsafe fn open(x: &[usize; 8]) {
          .read_unaligned()
    };
    if !scale.is_finite() || !(0.25..=8.0).contains(&scale) {
-      return;
+      return 0;
    }
    let radius = radius * scale;
    // Bounds and clip are device-pixel boxes: round the near edges down and
@@ -161,33 +176,76 @@ pub unsafe fn open(x: &[usize; 8]) {
       || (bounds[1] + bounds[3] <= mask[1])
       || (mask[1] + mask[3] <= bounds[1])
    {
-      return;
+      return 0;
    }
    let Some(scene) = window.checked_add(effects.scene) else {
-      return;
+      return 0;
    };
    let layer = encode(radius, radii, bounds, mask);
    if !REPORTED.try_with(|reported| reported.replace(true)).unwrap_or(true) {
       log::info!("element rules: backdrop blur {radius} at {bounds:?}");
    }
-   // SAFETY: a live scene and a valid `EffectLayer` for the duration of the
-   // call.
-   let call: extern "C" fn(usize, *const u8) = unsafe { std::mem::transmute(effects.push) };
-   call(scene, layer.as_ptr());
-   OPEN.set(Some((scene, effects.pop)));
+   OPEN.with(|open| {
+      *open.borrow_mut() = Some(Open {
+         scene,
+         push: effects.push,
+         pop: effects.pop,
+         radius,
+         left: PASSES,
+         layer,
+      });
+   });
+   PASSES
 }
 
-/// Pops the effect layer `open` pushed around the current quad, if any.
+/// Pushes the prepared effect layer for the next pass around the quad.
 ///
 /// # Safety
-/// Called right after the same `Window::paint_quad` call `open` saw.
-pub unsafe fn close() {
-   let Some((scene, pop)) = OPEN.take() else {
-      return;
-   };
-   // SAFETY: the scene `open` pushed a layer on.
-   let call: extern "C" fn(usize) = unsafe { std::mem::transmute(pop) };
-   call(scene);
+/// `open` returned a positive count for the current quad, and `end` ran for
+/// each earlier pass.
+pub unsafe fn begin() {
+   OPEN.with(|open| {
+      let open = open.borrow();
+      let Some(state) = open.as_ref() else {
+         return;
+      };
+      // SAFETY: a live scene and a valid `EffectLayer` for the duration of the
+      // call.
+      let call: extern "C" fn(usize, *const u8) = unsafe { std::mem::transmute(state.push) };
+      call(state.scene, state.layer.as_ptr());
+      // SAFETY: the live scene's push record vector, pushed just above.
+      unsafe {
+         let ptr = (state.scene as *const u8).add(0x628).cast::<usize>().read_unaligned();
+         let len = (state.scene as *const u8).add(0x630).cast::<usize>().read_unaligned();
+         if ptr != 0 && len != 0 {
+            let rec = (ptr as *const u8).add((len - 1) * 0x30);
+            let stored = rec.add(0x2c).cast::<f32>().read_unaligned();
+            let corners = core::slice::from_raw_parts(rec.cast::<f32>(), 4);
+            log::info!("backdrop pushed radius {} stored {stored} rec {corners:?}", state.radius);
+         }
+      }
+   });
+}
+
+/// Pops the effect layer of one pass and clears the prepared layers after the
+/// last one.
+///
+/// # Safety
+/// `begin` ran for this pass, after the quad of the pass was painted.
+pub unsafe fn end() {
+   OPEN.with(|open| {
+      let mut open = open.borrow_mut();
+      let Some(state) = open.as_mut() else {
+         return;
+      };
+      // SAFETY: the scene `begin` pushed a layer on.
+      let call: extern "C" fn(usize) = unsafe { std::mem::transmute(state.pop) };
+      call(state.scene);
+      state.left = state.left.saturating_sub(1);
+      if state.left == 0 {
+         *open = None;
+      }
+   });
 }
 
 /// The last backdrop blur length of the container rules matching the current
@@ -322,6 +380,26 @@ fn encode(radius: f32, radii: [f32; 4], bounds: [f32; 4], mask: [f32; 4]) -> [u8
    put(&mut layer, BRIGHTNESS, 1.0);
    put(&mut layer, SUPPORT, 0.0);
    put(&mut layer, PADDING, 0.0);
+   if let Ok(overrides) = std::env::var("SUNBIRD_BLUR_OVERRIDE") {
+      for pair in overrides.split(',') {
+         let Some((name, value)) = pair.split_once('=') else {
+            continue;
+         };
+         let Ok(value) = value.parse::<f32>() else {
+            continue;
+         };
+         match name {
+            "tag" => layer[TAG..TAG + 4].copy_from_slice(&(value as u32).to_ne_bytes()),
+            "radius" => put(&mut layer, RADIUS, value),
+            "a4" => put(&mut layer, CONTENT_BLUR, value),
+            "a8" => put(&mut layer, SATURATION, value),
+            "ac" => put(&mut layer, BRIGHTNESS, value),
+            "b0" => put(&mut layer, SUPPORT, value),
+            "b4" => put(&mut layer, PADDING, value),
+            _ => {},
+         }
+      }
+   }
    layer
 }
 

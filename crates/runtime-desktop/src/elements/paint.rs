@@ -73,6 +73,9 @@ thread_local! {
    static FLOATS: Cell<Floats> = const { Cell::new([0.0; 4]) };
    static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
       const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
+   /// The near-clear copy of the quad a blur pass paints.
+   static CLEAR_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
+      const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
    /// The rules each hook matched for the names on the last ID stack it saw.
    /// The glyphs of one run of text come one after another under the same
    /// stack.
@@ -117,7 +120,7 @@ unsafe fn painted_svg(call: Call, ninth: *const usize) -> usize {
 /// `call` belongs to the painter of `KIND`, and `pass` forwards the call to it.
 unsafe fn paint_with<const KIND: usize>(
    mut call: Call,
-   pass: impl FnOnce(&Call) -> usize,
+   pass: impl Fn(&Call) -> usize,
 ) -> usize {
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    {
@@ -157,15 +160,48 @@ unsafe fn paint_with<const KIND: usize>(
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
    });
-   if KIND == QUAD {
+   let passes = if KIND == QUAD {
       // SAFETY: `paint_quad`'s own arguments, and the quad is about to be painted.
-      unsafe { super::blur::open(&call.x) };
-   }
-   let out = pass(&call);
-   if KIND == QUAD {
-      // SAFETY: right after the same `paint_quad` call `open` saw.
-      unsafe { super::blur::close() };
-   }
+      unsafe { super::blur::open(&call.x) }
+   } else {
+      0
+   };
+   let out = if passes == 0 {
+      pass(&call)
+   } else {
+      // Each pass after the first composites the blur over the one before, so
+      // the sharp backdrop below no longer shows through a translucent window.
+      // Earlier passes paint a nearly clear copy of the quad; the last paints
+      // the quad as Discord made it, over the stacked blur.
+      let mut clear = call;
+      if let Some(found) = FOUND.get() {
+         let slot = found.paints.subject[QUAD];
+         let at = call.x[slot];
+         if at != 0 {
+            // SAFETY: the `&PaintQuad` this call is painting.
+            let mut quad = unsafe { Quad::read(at as *const u8, &found.paints.shape) };
+            quad.clear();
+            clear.x[slot] = CLEAR_COPY.with(|cell| {
+               cell.set(quad.bytes);
+               cell.as_ptr() as usize
+            });
+         }
+      }
+      let mut out = 0;
+      for index in 0..passes {
+         // SAFETY: blocked in the same `Window::paint_quad` call `open` saw,
+         // and `end` closes every earlier pass.
+         unsafe { super::blur::begin() };
+         out = if index + 1 == passes {
+            pass(&call)
+         } else {
+            pass(&clear)
+         };
+         // SAFETY: right after painting the quad inside this pass's layer.
+         unsafe { super::blur::end() };
+      }
+      out
+   };
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
       // drops.
@@ -402,6 +438,16 @@ impl Quad {
    pub(super) fn filled(&self) -> bool {
       let background = self.shape.background;
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
+   }
+
+   /// Leaves a nearly clear solid box of the same bounds and corners, so a
+   /// blur pass still has a quad to paint while it adds no visible tint.
+   fn clear(&mut self) {
+      let shape = self.shape;
+      self.bytes[shape.background..shape.background + layout::BACKGROUND].fill(0);
+      self.set(shape.solid(), [0.0, 0.0, 0.0, super::layout::BACKDROP_ALPHA]);
+      self.set(shape.border_widths, [0.0; 4]);
+      self.set(shape.border_color, [0.0; 4]);
    }
 
    fn bordered(&self) -> bool {
