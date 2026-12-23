@@ -259,7 +259,7 @@ pub(super) unsafe fn observe(call: &Call) {
       }
       // SAFETY: the image painter's `&Bounds`, four floats.
       let [_, _, width, height] = unsafe { (ptr as *const [f32; 4]).read_unaligned() };
-      (1500.0..=2300.0).contains(&width) && (800.0..=1500.0).contains(&height)
+      probe_size(width, height)
    });
    if !probe {
       return;
@@ -385,6 +385,13 @@ fn paint_bottom(window: usize) {
    let _ = unsafe { HOOKS[IMAGE].pass(&call) };
 }
 
+/// Whether measured image bounds are the full-size probe, allowing for the
+/// layout and display scale GPUI paints it at.
+fn probe_size(width: f32, height: f32) -> bool {
+   (PROBE_W * 0.75..=PROBE_W * 1.25).contains(&width)
+      && (PROBE_H * 2.0 / 3.0..=PROBE_H * 1.25).contains(&height)
+}
+
 /// The JPEG dimensions from its SOF marker.
 fn jpeg_size(jpeg: &[u8]) -> Option<(f32, f32)> {
    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
@@ -459,8 +466,11 @@ fn extract(css: &str) -> Option<(Vec<u8>, f32, f32)> {
 #[cfg(test)]
 mod tests {
    use super::{
+      PROBE_H,
+      PROBE_W,
       extract,
       jpeg_size,
+      probe_size,
    };
 
    #[test]
@@ -476,5 +486,13 @@ mod tests {
    #[test]
    fn ignores_stylesheets_without_the_image_header() {
       assert!(extract("/* @name x */\n:root { --a: 1; }").is_none());
+   }
+
+   #[test]
+   fn probe_bounds_accept_the_full_size_image_only() {
+      assert!(probe_size(PROBE_W, PROBE_H));
+      assert!(probe_size(PROBE_W * 1.2, PROBE_H * 1.2));
+      assert!(!probe_size(PROBE_W * 0.5, PROBE_H * 0.5));
+      assert!(!probe_size(13.0, 1.0));
    }
 }

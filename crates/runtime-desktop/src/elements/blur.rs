@@ -31,10 +31,11 @@ use crate::elements::{
 
 /// Size of Discord's `EffectLayer`.
 const LAYER: usize = 0xb8;
-/// The effect layer's blur radius is in logical pixels and GPUI scales it to
-/// device pixels. Its Gaussian kernel is much wider than a CSS blur of the
-/// same length, so a CSS length becomes a fifth of its value for the layer.
-const CSS_RADIUS_SCALE: f32 = 0.2;
+/// The effect layer's radius is in logical pixels and GPUI scales it to device
+/// pixels. Measured against the CSS blur reference, its Gaussian kernel is
+/// wider than a CSS blur of the same length, so a CSS length becomes a sixth
+/// of its value for the layer.
+const CSS_RADIUS_SCALE: f32 = 1.0 / 6.0;
 
 /// `EffectLayer` fields, in bytes from its start.
 const TAG: usize = 0x00;
@@ -131,7 +132,7 @@ pub unsafe fn open(x: &[usize; 8]) -> bool {
    if !quad.filled() {
       return false;
    }
-   let Some(radius) = blur(&sheet, sheet.generation, stack) else {
+   let Some(length) = blur_len(&sheet, sheet.generation, stack) else {
       return false;
    };
    let [x, y, width, height] = quad.get(found.paints.shape.bounds);
@@ -149,7 +150,9 @@ pub unsafe fn open(x: &[usize; 8]) -> bool {
    if !scale.is_finite() || !(0.25..=8.0).contains(&scale) {
       return false;
    }
-   let radius = radius * CSS_RADIUS_SCALE;
+   let Some(radius) = effect_radius(length, scale) else {
+      return false;
+   };
    // Bounds and clip are device-pixel boxes: round the near edges down and
    // the far edges up, so the layer covers every pixel the quad does.
    let bounds = snapped(x, y, width, height, scale);
@@ -218,16 +221,14 @@ pub unsafe fn end() {
    });
 }
 
-/// The last backdrop blur length of the container rules matching the current
-/// names, if any.
-fn blur(sheet: &Sheet, generation: u64, stack: Stack<'_>) -> Option<f32> {
-   let length = blur_len(sheet, generation, stack)?;
-   let radius = match length {
+/// The effect-layer radius for a CSS blur length at a window scale.
+fn effect_radius(length: Len, scale: f32) -> Option<f32> {
+   let logical = match length {
       Len::Px(px) => super::layout::at_zoom(px),
-      Len::Dpx(px) => px,
+      Len::Dpx(px) => px / scale,
       Len::Fraction(_) | Len::Auto => return None,
    };
-   (radius > 0.0).then_some(radius)
+   (logical > 0.0).then_some(logical * CSS_RADIUS_SCALE)
 }
 
 /// The last backdrop blur length matching the stack, cached by sheet generation
@@ -328,8 +329,8 @@ unsafe fn content_mask(offset: Option<usize>, window: usize, scale: f32) -> Opti
    (mask.iter().all(|value| value.is_finite()) && mask[2] > 0.0 && mask[3] > 0.0).then_some(mask)
 }
 
-/// Builds a backdrop blur `EffectLayer` from physical radius, corner radii,
-/// bounds and content mask.
+/// Builds a backdrop blur `EffectLayer` from its radius, corner radii, bounds
+/// and content mask.
 fn encode(radius: f32, radii: [f32; 4], bounds: [f32; 4], mask: [f32; 4]) -> [u8; LAYER] {
    let mut layer = [0u8; LAYER];
    // Tag 1 adds the backdrop blur pass. The theme wallpaper is painted opaque
@@ -382,8 +383,8 @@ mod tests {
       SUPPORT,
       TAG,
       Stack,
-      blur,
       blur_len,
+      effect_radius,
       encode,
       snapped,
    };
@@ -402,10 +403,19 @@ mod tests {
       let bytes = stack_bytes(&[Some("a"), Some("c")]);
       let stack = Stack::new(&bytes);
       assert_eq!(blur_len(&sheet, 1, stack), Some(Len::Px(0.0)));
-      assert_eq!(blur(&sheet, 1, stack), None);
+      assert_eq!(effect_radius(Len::Px(0.0), 1.5), None);
       let bytes = stack_bytes(&[Some("other")]);
       let stack = Stack::new(&bytes);
       assert_eq!(blur_len(&sheet, 1, stack), None);
+   }
+
+   #[test]
+   fn effect_radius_scales_css_and_device_lengths() {
+      let px = effect_radius(Len::Px(30.0), 1.5).unwrap();
+      assert!((px - 5.0).abs() < 1e-5);
+      let dpx = effect_radius(Len::Dpx(30.0), 1.5).unwrap();
+      assert!((dpx - 30.0 / 1.5 / 6.0).abs() < 1e-5);
+      assert_eq!(effect_radius(Len::Auto, 1.5), None);
    }
 
    fn f32_at(layer: &[u8; super::LAYER], at: usize) -> f32 {
