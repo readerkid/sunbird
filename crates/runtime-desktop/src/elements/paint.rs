@@ -73,9 +73,6 @@ thread_local! {
    static FLOATS: Cell<Floats> = const { Cell::new([0.0; 4]) };
    static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
       const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
-   /// The near-clear copy of the quad a blur pass paints.
-   static CLEAR_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
-      const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
    /// The rules each hook matched for the names on the last ID stack it saw.
    /// The glyphs of one run of text come one after another under the same
    /// stack.
@@ -135,6 +132,8 @@ unsafe fn paint_with<const KIND: usize>(
    }
    let mut clip = None;
    guard("painting", || {
+      // SAFETY: the live window of this paint call.
+      unsafe { super::wallpaper::before_paint(call.x[0]) };
       if KIND == QUAD {
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
          clip = unsafe { turn_marker(&mut call.x) };
@@ -159,48 +158,30 @@ unsafe fn paint_with<const KIND: usize>(
       }
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
+      if KIND == QUAD {
+         // SAFETY: the live quad call, whose bounds can give the window size.
+         unsafe { super::wallpaper::note_quad(&call) };
+      }
+      if KIND == IMAGE {
+         // SAFETY: the live image call, whose probe paints the theme image.
+         unsafe { super::wallpaper::observe(&call) };
+      }
    });
-   let passes = if KIND == QUAD {
+   let blurred = if KIND == QUAD {
       // SAFETY: `paint_quad`'s own arguments, and the quad is about to be painted.
       unsafe { super::blur::open(&call.x) }
    } else {
-      0
+      false
    };
-   let out = if passes == 0 {
-      pass(&call)
-   } else {
-      // Each pass after the first composites the blur over the one before, so
-      // the sharp backdrop below no longer shows through a translucent window.
-      // Earlier passes paint a nearly clear copy of the quad; the last paints
-      // the quad as Discord made it, over the stacked blur.
-      let mut clear = call;
-      if let Some(found) = FOUND.get() {
-         let slot = found.paints.subject[QUAD];
-         let at = call.x[slot];
-         if at != 0 {
-            // SAFETY: the `&PaintQuad` this call is painting.
-            let mut quad = unsafe { Quad::read(at as *const u8, &found.paints.shape) };
-            quad.clear();
-            clear.x[slot] = CLEAR_COPY.with(|cell| {
-               cell.set(quad.bytes);
-               cell.as_ptr() as usize
-            });
-         }
-      }
-      let mut out = 0;
-      for index in 0..passes {
-         // SAFETY: blocked in the same `Window::paint_quad` call `open` saw,
-         // and `end` closes every earlier pass.
-         unsafe { super::blur::begin() };
-         out = if index + 1 == passes {
-            pass(&call)
-         } else {
-            pass(&clear)
-         };
-         // SAFETY: right after painting the quad inside this pass's layer.
-         unsafe { super::blur::end() };
-      }
+   let out = if blurred {
+      // SAFETY: `open` prepared the layer for this quad.
+      unsafe { super::blur::begin() };
+      let out = pass(&call);
+      // SAFETY: right after painting the quad inside this pass's layer.
+      unsafe { super::blur::end() };
       out
+   } else {
+      pass(&call)
    };
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
@@ -438,16 +419,6 @@ impl Quad {
    pub(super) fn filled(&self) -> bool {
       let background = self.shape.background;
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
-   }
-
-   /// Leaves a nearly clear solid box of the same bounds and corners, so a
-   /// blur pass still has a quad to paint while it adds no visible tint.
-   fn clear(&mut self) {
-      let shape = self.shape;
-      self.bytes[shape.background..shape.background + layout::BACKGROUND].fill(0);
-      self.set(shape.solid(), [0.0, 0.0, 0.0, super::layout::BACKDROP_ALPHA]);
-      self.set(shape.border_widths, [0.0; 4]);
-      self.set(shape.border_color, [0.0; 4]);
    }
 
    fn bordered(&self) -> bool {

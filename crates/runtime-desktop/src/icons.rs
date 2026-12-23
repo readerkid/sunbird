@@ -248,6 +248,14 @@ unsafe extern "C" fn load_detour(sret: *mut Loaded, path: *const u8, len: usize)
       // SAFETY: the loader's path, `len` bytes of UTF-8.
       let bytes = unsafe { std::slice::from_raw_parts(path, len) };
       let text = std::str::from_utf8(bytes).ok();
+      if let Some(owned) = text
+         .and_then(crate::elements::wallpaper::asset)
+         .and_then(|bytes| copy_bytes(&bytes[..]))
+      {
+         // SAFETY: `sret` is the loader's result slot.
+         unsafe { sret.write(owned) };
+         return sret;
+      }
       // A pack icon, filed under [`icon_packs::PACK`] by `Svg::path`, after
       // the generation that keeps a switched pack's paths apart.
       if let Some(owned) = text

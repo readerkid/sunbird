@@ -218,6 +218,7 @@ struct CachedSpec {
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
+      crate::elements::wallpaper::publish(&spec.source);
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
       let elements = spec.elements();

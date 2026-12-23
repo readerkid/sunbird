@@ -94,6 +94,7 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+pub(crate) mod wallpaper;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -434,6 +435,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             log::warn!("element rules: no effect layers, backdrop blur stays off");
          }
          let _ = FOUND.set(found);
+         wallpaper::install(ix);
       },
       Err(err) => off(err),
    }
@@ -477,9 +479,15 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
             || sheet.is_some_and(|sheet| paints_px(sheet) || (row && lays_out(sheet))),
       ),
       (&layout::SVG, ending(Target::Svg)),
-      (glyph, ending(Target::Text) || gradient::wanted()),
-      (picture, ending(Target::Image) || graying() || lens),
-      (svg, ending(Target::Icon)),
+      (
+         glyph,
+         ending(Target::Text) || gradient::wanted() || wallpaper::wanted(),
+      ),
+      (
+         picture,
+         ending(Target::Image) || graying() || lens || wallpaper::wanted(),
+      ),
+      (svg, ending(Target::Icon) || wallpaper::wanted()),
       // The server row turns its markers there.
       // Painting tells where the icons in message headers are.
       (
@@ -488,7 +496,8 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
             || lens
             || row
             || header_clicks()
-            || sheet.is_some_and(blur::wanted),
+            || sheet.is_some_and(blur::wanted)
+            || wallpaper::wanted(),
       ),
    ]
 }

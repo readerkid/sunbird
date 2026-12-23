@@ -216,6 +216,7 @@ mod imp {
       let outer = PRESENT_AGAIN.replace(0);
       // SAFETY: forwarding `&self`.
       unsafe { orig(window) };
+      crate::elements::wallpaper::next_frame();
       let wanted = PRESENT_AGAIN.replace(outer);
       if wanted == 0 || !ANIMATING.load(Ordering::Acquire) {
          return;
