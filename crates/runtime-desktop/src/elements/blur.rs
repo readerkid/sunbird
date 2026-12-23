@@ -31,6 +31,10 @@ use crate::elements::{
 
 /// Size of Discord's `EffectLayer`.
 const LAYER: usize = 0xb8;
+/// The effect layer's blur radius is in logical pixels and GPUI scales it to
+/// device pixels. Its Gaussian kernel is much wider than a CSS blur of the
+/// same length, so a CSS length becomes a fifth of its value for the layer.
+const CSS_RADIUS_SCALE: f32 = 0.2;
 
 /// `EffectLayer` fields, in bytes from its start.
 const TAG: usize = 0x00;
@@ -145,7 +149,7 @@ pub unsafe fn open(x: &[usize; 8]) -> bool {
    if !scale.is_finite() || !(0.25..=8.0).contains(&scale) {
       return false;
    }
-   let radius = radius * scale;
+   let radius = radius * CSS_RADIUS_SCALE;
    // Bounds and clip are device-pixel boxes: round the near edges down and
    // the far edges up, so the layer covers every pixel the quad does.
    let bounds = snapped(x, y, width, height, scale);

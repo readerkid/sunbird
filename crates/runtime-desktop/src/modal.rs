@@ -4096,6 +4096,11 @@ unsafe extern "C" fn settings_layer_detour(
          s.lengths(&s.at.inset, gpui_px(0.0));
          s.lengths(&s.at.size, W_FULL);
       });
+      // The probe goes first so any part of it outside its clip stays under
+      // the Settings layer and cannot cover its translucent panel.
+      if let Some(mut probe) = probe {
+         let _ = gpui::push_any(&mut over, &mut probe);
+      }
       // SAFETY: takes the rendered Settings `AnyElement` out of `sret`; a
       // replacement is written back below either way.
       let mut settings = unsafe { ptr::read(sret) };
@@ -4106,9 +4111,6 @@ unsafe extern "C" fn settings_layer_detour(
       }
       for layer in [scrim, notices].into_iter().flatten() {
          over = gpui::push_div(over, layer);
-      }
-      if let Some(mut probe) = probe {
-         let _ = gpui::push_any(&mut over, &mut probe);
       }
       gpui::write_any(over, sret);
    });

@@ -44,12 +44,13 @@ use crate::{
 
 /// Path prefix the asset loader hook answers with the active theme's image.
 const PREFIX: &str = "sunbird/theme-wallpaper/";
-/// The probe's requested size, which lays out as `PROBE_PAINT`.
-const PROBE_W: f32 = 13.0;
-const PROBE_H: f32 = 1.0;
-/// The laid out size of the probe image, unlike every other image's bounds.
-const PROBE_PAINT_W: f32 = 12.666667;
-const PROBE_PAINT_H: f32 = 7.3333335;
+/// The probe image asks for a full window of pixels so GPUI decodes the
+/// wallpaper at full resolution, while its host clips it to a tiny box.
+const PROBE_W: f32 = 1920.0;
+const PROBE_H: f32 = 1200.0;
+/// The host's visible size.
+const PROBE_VIEW_W: f32 = 13.0;
+const PROBE_VIEW_H: f32 = 1.0;
 
 struct State {
    generation: u64,
@@ -151,8 +152,8 @@ pub fn asset(path: &str) -> Option<Arc<[u8]>> {
    }
 }
 
-/// A 13 by 1 image element that makes GPUI load the theme image, until the
-/// rendered image is captured.
+/// A clipped host that makes GPUI load the theme image at full resolution,
+/// until the rendered image is captured.
 pub fn probe() -> Option<RawAnyElement> {
    let generation = ACTIVE.load(Ordering::Acquire);
    if generation == 0 || captured_current(generation) {
@@ -164,15 +165,29 @@ pub fn probe() -> Option<RawAnyElement> {
       .path
       .clone()?;
    let mut image = crate::gpui::image_any(&path, PROBE_W, PROBE_H, 0.0)?;
+   let mut frame = crate::gpui::raw_div()?;
+   crate::gpui::style_div(&mut frame, |s| {
+      s.set(s.at.position, crate::gpui::POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], crate::gpui::gpui_px(0.0));
+      s.length(s.at.inset[1], crate::gpui::gpui_px(0.0));
+      s.length(s.at.size[0], crate::gpui::gpui_px(PROBE_W));
+      s.length(s.at.size[1], crate::gpui::gpui_px(PROBE_H));
+   });
+   if !crate::gpui::push_any(&mut frame, &mut image) {
+      return None;
+   }
+   let mut frame = crate::gpui::div_any(frame)?;
    let mut host = crate::gpui::raw_div()?;
    crate::gpui::style_div(&mut host, |s| {
       s.set(s.at.position, crate::gpui::POSITION_ABSOLUTE);
       s.length(s.at.inset[0], crate::gpui::gpui_px(0.0));
       s.length(s.at.inset[3], crate::gpui::gpui_px(0.0));
-      s.length(s.at.size[0], crate::gpui::gpui_px(PROBE_W));
-      s.length(s.at.size[1], crate::gpui::gpui_px(PROBE_H));
+      s.length(s.at.size[0], crate::gpui::gpui_px(PROBE_VIEW_W));
+      s.length(s.at.size[1], crate::gpui::gpui_px(PROBE_VIEW_H));
+      s.set(s.at.overflow_x, crate::gpui::OVERFLOW_HIDDEN);
+      s.set(s.at.overflow_y, crate::gpui::OVERFLOW_HIDDEN);
    });
-   if !crate::gpui::push_any(&mut host, &mut image) {
+   if !crate::gpui::push_any(&mut host, &mut frame) {
       return None;
    }
    crate::gpui::div_any(host)
@@ -244,7 +259,7 @@ pub(super) unsafe fn observe(call: &Call) {
       }
       // SAFETY: the image painter's `&Bounds`, four floats.
       let [_, _, width, height] = unsafe { (ptr as *const [f32; 4]).read_unaligned() };
-      (width - PROBE_PAINT_W).abs() < 0.05 && (height - PROBE_PAINT_H).abs() < 0.05
+      (1500.0..=2300.0).contains(&width) && (800.0..=1500.0).contains(&height)
    });
    if !probe {
       return;
